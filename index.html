@@ -470,19 +470,6 @@
     let toastTimer = 0;
     let phoneOnly = false;
     let deviceSinkId = "";
-    let notches = [];
-    let lockedHz = [];
-    let prevRms = 0;
-    let hold = 1;
-
-    function embeddedBrowser() {
-      return /FBAN|FBAV|FB_IAB|Messenger|Line\/|Instagram|TikTok/i.test(navigator.userAgent || "");
-    }
-
-    function routeFailMessage() {
-      if (embeddedBrowser()) return "หน้านี้เปิดใน Messenger สลับลำโพงไม่ได้ กดจุดสามจุดแล้วเลือกเปิดใน Chrome";
-      return "ยังสลับมาลำโพงเครื่องไม่ได้ เลือก Speaker หรือลำโพงโทรศัพท์ อย่าเลือกบลูทูธ";
-    }
 
     function isExternal(label) {
       return /bluetooth|airpod|a2dp|headset|earbud|\bbuds\b|หูฟัง|soundbar|\bhdmi\b/i.test(label || "");
@@ -507,14 +494,11 @@
       levelRing.style.strokeDashoffset = String(RING);
       hint.classList.remove("warn");
       hint.innerHTML = hintHtml();
-      hold = 1;
-      lockedHz = [];
-      prevRms = 0;
       stopMeter();
     }
 
     function outputLevel() {
-      return (phoneOnly ? PHONE_LEVEL : MIC_LEVEL) * hold;
+      return phoneOnly ? PHONE_LEVEL : MIC_LEVEL;
     }
 
     function applyLevel(time) {
@@ -601,7 +585,7 @@
         if (!hint.classList.contains("warn")) hint.innerHTML = hintHtml();
         if (live) applyLevel(0.05);
         try { if (audioCtx && audioCtx.setSinkId) await audioCtx.setSinkId(""); } catch { /* ignore */ }
-        say(routeFailMessage());
+        say("ยังสลับมาลำโพงเครื่องไม่ได้ เลือก Speaker หรือลำโพงโทรศัพท์ อย่าเลือกบลูทูธ");
       }
     }
 
@@ -645,17 +629,20 @@
       return "เปิดไมค์ไม่สำเร็จ ลองอีกครั้ง";
     }
 
-    function clipCurve() {
-      const n = 2048;
-      const curve = new Float32Array(n);
-      const knee = 0.9;
-      for (let i = 0; i < n; i++) {
-        const x = (i / (n - 1)) * 2 - 1;
-        const ax = Math.abs(x);
-        if (ax <= knee) curve[i] = x;
-        else curve[i] = Math.sign(x) * (knee + (1 - knee) * Math.tanh((ax - knee) / (1 - knee)));
-      }
-      return curve;
+    function voiceConstraints() {
+      const supported = navigator.mediaDevices.getSupportedConstraints
+        ? navigator.mediaDevices.getSupportedConstraints()
+        : {};
+      const audio = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      };
+      if (supported.voiceIsolation) audio.voiceIsolation = true;
+      if (supported.echoCancellationMode) audio.echoCancellationMode = "all";
+      if (supported.channelCount) audio.channelCount = { ideal: 1 };
+      if (supported.sampleRate) audio.sampleRate = { ideal: 48000 };
+      return audio;
     }
 
     function buildChain(source) {
@@ -668,22 +655,6 @@
       gainNode = ctx.createGain();
       gainNode.gain.setValueAtTime(0, ctx.currentTime);
 
-      notches = [0, 1, 2].map(() => {
-        const filter = ctx.createBiquadFilter();
-        filter.type = "peaking";
-        filter.frequency.value = 1000;
-        filter.Q.value = 12;
-        filter.gain.value = 0;
-        return filter;
-      });
-      lockedHz = [];
-      hold = 1;
-      prevRms = 0;
-
-      const clip = ctx.createWaveShaper();
-      clip.curve = clipCurve();
-      clip.oversample = "2x";
-
       analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.85;
@@ -691,16 +662,10 @@
       freq = new Uint8Array(analyser.frequencyBinCount);
 
       source.connect(highpass);
-      let tail = highpass;
-      notches.forEach((filter) => {
-        tail.connect(filter);
-        tail = filter;
-      });
-      tail.connect(gainNode);
-      gainNode.connect(clip);
-      clip.connect(analyser);
+      highpass.connect(gainNode);
+      gainNode.connect(analyser);
       analyser.connect(ctx.destination);
-      nodes = [source, highpass, gainNode, clip, analyser, ...notches];
+      nodes = [source, highpass, gainNode, analyser];
       gainNode.gain.linearRampToValueAtTime(outputLevel(), ctx.currentTime + 0.04);
     }
 
@@ -713,32 +678,30 @@
       stateText.textContent = "กำลังขออนุญาตไมค์";
       try {
         await ensureContext();
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-            channelCount: { ideal: 1 },
-            sampleRate: { ideal: 48000 },
-          },
-          video: false,
-        });
+        let streamTry;
+        try {
+          streamTry = await navigator.mediaDevices.getUserMedia({ audio: voiceConstraints(), video: false });
+        } catch (err) {
+          if (err && (err.name === "OverconstrainedError" || err.name === "ConstraintNotSatisfiedError")) {
+            streamTry = await navigator.mediaDevices.getUserMedia({
+              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+              video: false,
+            });
+          } else {
+            throw err;
+          }
+        }
+        stream = streamTry;
         const track = stream.getAudioTracks()[0];
         if (track && track.applyConstraints) {
-          try {
-            await track.applyConstraints({
-              echoCancellation: false,
-              noiseSuppression: false,
-              autoGainControl: false,
-            });
-          } catch { /* device may ignore */ }
+          try { await track.applyConstraints(voiceConstraints()); } catch { /* device may ignore */ }
         }
         if (phoneOnly) {
           const routed = await applyOutput();
           if (!routed) {
             phoneOnly = false;
             paintPhoneOnly();
-            say(routeFailMessage());
+            say("ยังสลับมาลำโพงเครื่องไม่ได้ เลือก Speaker หรือลำโพงโทรศัพท์ อย่าเลือกบลูทูธ");
           }
         } else {
           await applyOutput();
@@ -804,33 +767,6 @@
         const rms = Math.sqrt(sum / wave.length);
         const level = Math.max(0, Math.min(1, Math.pow(rms / 0.18, 0.65)));
         levelRing.style.strokeDashoffset = String(RING * (1 - level));
-        let peak = 0;
-        let peakIndex = 0;
-        let binSum = 0;
-        const bins = Math.min(freq.length, 180);
-        for (let i = 4; i < bins; i++) {
-          binSum += freq[i];
-          if (freq[i] > peak) {
-            peak = freq[i];
-            peakIndex = i;
-          }
-        }
-        const average = binSum / Math.max(1, bins - 4);
-        const hz = peakIndex * audioCtx.sampleRate / analyser.fftSize;
-        const rising = rms > prevRms * 1.12 && rms > 0.02;
-        const tone = peak > 170 && peak > average * 3 && hz > 250 && hz < 6500;
-        if (rising && tone && !lockedHz.some((f) => Math.abs(f - hz) < 120)) {
-          if (lockedHz.length < notches.length) {
-            const filter = notches[lockedHz.length];
-            filter.frequency.setTargetAtTime(hz, audioCtx.currentTime, 0.01);
-            filter.gain.setTargetAtTime(-22, audioCtx.currentTime, 0.02);
-            lockedHz.push(hz);
-          } else if (hold > 0.35) {
-            hold *= 0.75;
-            applyLevel(0.05);
-          }
-        }
-        prevRms = prevRms * 0.7 + rms * 0.3;
         const w = canvas.width;
         const h = canvas.height;
         ctx2d.clearRect(0, 0, w, h);
