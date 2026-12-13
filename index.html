@@ -468,9 +468,7 @@
     let raf = 0;
     let wakeLock = null;
     let toastTimer = 0;
-    let hotFrames = 0;
     let phoneOnly = false;
-    let ducked = false;
     let deviceSinkId = "";
 
     function isExternal(label) {
@@ -496,14 +494,11 @@
       levelRing.style.strokeDashoffset = String(RING);
       hint.classList.remove("warn");
       hint.innerHTML = hintHtml();
-      ducked = false;
-      hotFrames = 0;
       stopMeter();
     }
 
     function outputLevel() {
-      const base = phoneOnly ? PHONE_LEVEL : MIC_LEVEL;
-      return ducked ? base * 0.25 : base;
+      return phoneOnly ? PHONE_LEVEL : MIC_LEVEL;
     }
 
     function applyLevel(time) {
@@ -581,7 +576,6 @@
       phoneOnly = next;
       paintPhoneOnly();
       if (!hint.classList.contains("warn")) hint.innerHTML = hintHtml();
-      ducked = false;
       const ok = await applyOutput();
       if (live) applyLevel(0.05);
       if (next && !ok) {
@@ -614,9 +608,6 @@
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw Object.assign(new Error("no mic"), { name: "NotFoundError" });
       }
-      if (navigator.audioSession) {
-        try { navigator.audioSession.type = "play-and-record"; } catch { /* ignore */ }
-      }
       if (!audioCtx) {
         try {
           audioCtx = new AudioContext({ latencyHint: "interactive", sampleRate: 48000 });
@@ -638,37 +629,46 @@
       return "เปิดไมค์ไม่สำเร็จ ลองอีกครั้ง";
     }
 
+    function clipCurve() {
+      const n = 2048;
+      const curve = new Float32Array(n);
+      const knee = 0.9;
+      for (let i = 0; i < n; i++) {
+        const x = (i / (n - 1)) * 2 - 1;
+        const ax = Math.abs(x);
+        if (ax <= knee) curve[i] = x;
+        else curve[i] = Math.sign(x) * (knee + (1 - knee) * Math.tanh((ax - knee) / (1 - knee)));
+      }
+      return curve;
+    }
+
     function buildChain(source) {
       const ctx = audioCtx;
       const highpass = ctx.createBiquadFilter();
       highpass.type = "highpass";
-      highpass.frequency.value = 75;
-      highpass.Q.value = 0.7;
+      highpass.frequency.value = 100;
+      highpass.Q.value = 0.707;
 
       gainNode = ctx.createGain();
       gainNode.gain.setValueAtTime(0, ctx.currentTime);
 
-      const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = -2;
-      limiter.knee.value = 0;
-      limiter.ratio.value = 12;
-      limiter.attack.value = 0.003;
-      limiter.release.value = 0.05;
+      const clip = ctx.createWaveShaper();
+      clip.curve = clipCurve();
+      clip.oversample = "2x";
 
       analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.8;
+      analyser.smoothingTimeConstant = 0.85;
       wave = new Uint8Array(analyser.fftSize);
       freq = new Uint8Array(analyser.frequencyBinCount);
 
       source.connect(highpass);
       highpass.connect(gainNode);
-      gainNode.connect(limiter);
-      limiter.connect(analyser);
+      gainNode.connect(clip);
+      clip.connect(analyser);
       analyser.connect(ctx.destination);
-      nodes = [source, highpass, gainNode, limiter, analyser];
-      ducked = false;
-      gainNode.gain.linearRampToValueAtTime(outputLevel(), ctx.currentTime + 0.06);
+      nodes = [source, highpass, gainNode, clip, analyser];
+      gainNode.gain.linearRampToValueAtTime(outputLevel(), ctx.currentTime + 0.04);
     }
 
     async function startMic() {
@@ -771,20 +771,11 @@
         const rms = Math.sqrt(sum / wave.length);
         const level = Math.max(0, Math.min(1, Math.pow(rms / 0.18, 0.65)));
         levelRing.style.strokeDashoffset = String(RING * (1 - level));
-        if (rms > 0.62) hotFrames += 1;
-        else hotFrames = Math.max(0, hotFrames - 1);
-        if (hotFrames > 30 && !ducked) {
-          ducked = true;
-          applyLevel(0.02);
-        } else if (hotFrames === 0 && ducked) {
-          ducked = false;
-          applyLevel(0.4);
-        }
-        const howling = ducked;
+        const howling = rms > 0.72;
         document.body.classList.toggle("hot", howling);
         if (howling) {
           hint.classList.add("warn");
-          hint.textContent = "เสียงเริ่มดังวิ่ง วางโทรให้ห่างลำโพง";
+          hint.textContent = "วางโทรให้ห่างลำโพง ระดับเสียงในแอปไม่ขยับ";
         } else if (hint.classList.contains("warn")) {
           hint.classList.remove("warn");
           hint.innerHTML = hintHtml();
