@@ -1,4 +1,4 @@
-const CACHE = "mic-v17";
+const CACHE = "mic-v18";
 const FILES = ["./","index.html","manifest.webmanifest","icon-192.png","icon-512.png"];
 
 self.addEventListener("install", (event) => {

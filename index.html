@@ -470,6 +470,9 @@
     let gateOpen = false;
     let gateTarget = 0;
     let quietSince = 0;
+    let notches = [];
+    let lockedHz = [];
+    let prevRms = 0;
     let live = false;
     let arming = false;
     let raf = 0;
@@ -504,6 +507,9 @@
       gateOpen = false;
       gateTarget = 0;
       quietSince = 0;
+      notches = [];
+      lockedHz = [];
+      prevRms = 0;
       stopMeter();
     }
 
@@ -737,6 +743,17 @@
       airCut.frequency.value = 5600;
       airCut.Q.value = 0.707;
 
+      notches = [0, 1, 2].map(() => {
+        const filter = ctx.createBiquadFilter();
+        filter.type = "peaking";
+        filter.frequency.value = 1000;
+        filter.Q.value = 16;
+        filter.gain.value = 0;
+        return filter;
+      });
+      lockedHz = [];
+      prevRms = 0;
+
       sense = ctx.createAnalyser();
       sense.fftSize = 2048;
       sense.smoothingTimeConstant = 0.35;
@@ -761,12 +778,17 @@
       source.connect(windLow);
       windLow.connect(windHigh);
       windHigh.connect(airCut);
-      airCut.connect(sense);
+      let tail = airCut;
+      notches.forEach((filter) => {
+        tail.connect(filter);
+        tail = filter;
+      });
+      tail.connect(sense);
       sense.connect(gateNode);
       gateNode.connect(gainNode);
       gainNode.connect(analyser);
       analyser.connect(ctx.destination);
-      nodes = [source, windLow, windHigh, airCut, sense, gateNode, gainNode, analyser];
+      nodes = [source, windLow, windHigh, airCut, sense, gateNode, gainNode, analyser, ...notches];
     }
 
     function bandStats(data, sampleRate, fftSize, loHz, hiHz) {
@@ -783,6 +805,47 @@
       return { mean: sum / (end - start + 1), peak };
     }
 
+    function notchHowl(rms) {
+      if (!sense || !audioCtx || !notches.length) return false;
+      const rate = audioCtx.sampleRate || 48000;
+      const hzPerBin = rate / sense.fftSize;
+      const start = Math.max(2, Math.floor(400 / hzPerBin));
+      const end = Math.min(senseFreq.length - 3, Math.ceil(5000 / hzPerBin));
+      let peak = 0;
+      let peakIndex = start;
+      let sum = 0;
+      let count = 0;
+      for (let i = start; i <= end; i++) {
+        sum += senseFreq[i];
+        count += 1;
+        if (senseFreq[i] > peak) {
+          peak = senseFreq[i];
+          peakIndex = i;
+        }
+      }
+      if (prevRms === 0) {
+        prevRms = rms;
+        return false;
+      }
+      const mean = sum / Math.max(1, count);
+      const hz = peakIndex * hzPerBin;
+      const narrow = peak > senseFreq[peakIndex - 1] * 1.4
+        && peak > senseFreq[peakIndex + 1] * 1.4
+        && peak > senseFreq[peakIndex - 2] * 1.8
+        && peak > senseFreq[peakIndex + 2] * 1.8;
+      const rising = rms > prevRms * 1.1 && rms > 0.025;
+      prevRms = prevRms * 0.65 + rms * 0.35;
+      const howl = narrow && peak > 160 && peak > mean * 3.6 && (rising || peak > 210);
+      if (!howl) return false;
+      if (!lockedHz.some((freqHz) => Math.abs(freqHz - hz) < 160) && lockedHz.length < notches.length) {
+        const filter = notches[lockedHz.length];
+        filter.frequency.setTargetAtTime(hz, audioCtx.currentTime, 0.01);
+        filter.gain.setTargetAtTime(-28, audioCtx.currentTime, 0.015);
+        lockedHz.push(hz);
+      }
+      return true;
+    }
+
     function updateGate() {
       if (!sense || !gateNode || !audioCtx) return;
       sense.getByteTimeDomainData(senseWave);
@@ -797,13 +860,17 @@
       const low = bandStats(senseFreq, rate, sense.fftSize, 40, 180);
       const speech = bandStats(senseFreq, rate, sense.fftSize, 300, 3400);
       const hiss = bandStats(senseFreq, rate, sense.fftSize, 6000, 10000);
+      const howl = notchHowl(rms);
       const close = rms >= 0.036 && speech.mean >= 58 && speech.peak >= 82;
       const windy = low.mean > speech.mean * 0.7;
       const airy = hiss.mean > speech.mean * 0.75 && speech.peak < speech.mean * 1.8;
-      const voiced = close && !windy && !airy;
+      const voiced = !howl && close && !windy && !airy;
       const still = rms >= 0.016 && speech.mean >= 28;
       const now = performance.now();
-      if (voiced) {
+      if (howl) {
+        gateOpen = false;
+        quietSince = 0;
+      } else if (voiced) {
         gateOpen = true;
         quietSince = 0;
       } else if (gateOpen && !still) {
