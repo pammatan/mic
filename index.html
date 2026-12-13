@@ -453,8 +453,8 @@
     // Below full scale so the feed does not blast like a media player.
     // The mixer still sets the show volume. Phone check is quieter
     // because the mic and speaker are on the same handset.
-    const MIC_LEVEL = 0.4;
-    const PHONE_LEVEL = 0.12;
+    const MIC_LEVEL = 0.58;
+    const PHONE_LEVEL = 0.16;
 
     let audioCtx = null;
     let stream = null;
@@ -730,11 +730,11 @@
 
     function buildChain(source) {
       const ctx = audioCtx;
-      const windLow = makeHighpass(ctx, 170);
-      const windHigh = makeHighpass(ctx, 170);
+      const windLow = makeHighpass(ctx, 200);
+      const windHigh = makeHighpass(ctx, 200);
       const airCut = ctx.createBiquadFilter();
       airCut.type = "lowpass";
-      airCut.frequency.value = 6800;
+      airCut.frequency.value = 5600;
       airCut.Q.value = 0.707;
 
       sense = ctx.createAnalyser();
@@ -797,25 +797,25 @@
       const low = bandStats(senseFreq, rate, sense.fftSize, 40, 180);
       const speech = bandStats(senseFreq, rate, sense.fftSize, 300, 3400);
       const hiss = bandStats(senseFreq, rate, sense.fftSize, 6000, 10000);
-      const close = rms >= 0.028 && speech.mean >= 48 && speech.peak >= 70;
-      const windy = low.mean > speech.mean * 0.85;
-      const airy = hiss.mean > speech.mean * 0.9 && speech.peak < speech.mean * 1.6;
+      const close = rms >= 0.036 && speech.mean >= 58 && speech.peak >= 82;
+      const windy = low.mean > speech.mean * 0.7;
+      const airy = hiss.mean > speech.mean * 0.75 && speech.peak < speech.mean * 1.8;
       const voiced = close && !windy && !airy;
-      const still = rms >= 0.014 && speech.mean >= 30;
+      const still = rms >= 0.016 && speech.mean >= 28;
       const now = performance.now();
       if (voiced) {
         gateOpen = true;
         quietSince = 0;
       } else if (gateOpen && !still) {
         if (!quietSince) quietSince = now;
-        if (now - quietSince > 170) gateOpen = false;
+        if (now - quietSince > 260) gateOpen = false;
       } else {
         quietSince = 0;
       }
       const target = gateOpen ? 1 : 0;
       if (target === gateTarget) return;
       gateTarget = target;
-      gateNode.gain.setTargetAtTime(target, audioCtx.currentTime, target ? 0.012 : 0.035);
+      gateNode.gain.setTargetAtTime(target, audioCtx.currentTime, target ? 0.018 : 0.045);
     }
 
     async function startMic() {
