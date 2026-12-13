@@ -428,7 +428,7 @@
 
     <footer>
       <button class="power" id="power" type="button">เปิด</button>
-      <p class="hint" id="hint">พูดใกล้โทรศัพท์ เสียงไกล เสียงลม และเสียงอากาศจะไม่ดัง<br>เชื่อมลำโพงบลูทูธ แล้วกดเปิด ปรับความดังที่เครื่องเสียง</p>
+      <p class="hint" id="hint">ปิดลำโพงเครื่องไว้ เสียงตามบลูทูธอย่างเดียว<br>พูดใกล้โทรศัพท์ เสียงไกลและเสียงลมจะไม่ดัง</p>
     </footer>
   </div>
   <p class="toast" id="toast" role="status"></p>
@@ -448,7 +448,7 @@
     const canvas = document.getElementById("meter");
     const ctx2d = canvas.getContext("2d");
     const RING = 603.2;
-    const HINT = "พูดใกล้โทรศัพท์ เสียงไกล เสียงลม และเสียงอากาศจะไม่ดัง<br>เชื่อมลำโพงบลูทูธ แล้วกดเปิด ปรับความดังที่เครื่องเสียง";
+    const HINT = "ปิดลำโพงเครื่องไว้ เสียงตามบลูทูธอย่างเดียว<br>พูดใกล้โทรศัพท์ เสียงไกลและเสียงลมจะไม่ดัง";
     const PHONE_HINT = "เสียงออกแค่ลำโพงเครื่องนี้ ทั้งโทรศัพท์และคอม<br>ไม่ส่งไปลำโพงนอก ปิดตัวเลือกนี้เมื่อจะส่งออกไป";
     // Below full scale so the feed does not blast like a media player.
     // The mixer still sets the show volume. Phone check is quieter
@@ -578,7 +578,17 @@
       }
     }
 
+    function setAudioRoute() {
+      const session = navigator.audioSession;
+      if (!session) return;
+      const type = phoneOnly ? "auto" : "playback";
+      try {
+        if (session.type !== type) session.type = type;
+      } catch { /* browser has no media route switch */ }
+    }
+
     async function applyOutput() {
+      setAudioRoute();
       try {
         await ensureContext();
       } catch {
@@ -604,16 +614,17 @@
     }
 
     async function openVoiceStream(deviceId) {
+      setAudioRoute();
       const withDevice = (audio) => {
         if (deviceId) audio.deviceId = { exact: deviceId };
         return audio;
       };
       try {
-        return await navigator.mediaDevices.getUserMedia({ audio: withDevice(voiceConstraints()), video: false });
+        return await navigator.mediaDevices.getUserMedia({ audio: withDevice(micConstraints()), video: false });
       } catch (err) {
         const retry = err && (err.name === "OverconstrainedError" || err.name === "ConstraintNotSatisfiedError" || err.name === "NotFoundError");
         if (!retry) throw err;
-        const plain = { echoCancellation: true, noiseSuppression: true, autoGainControl: false };
+        const plain = { echoCancellation: phoneOnly, noiseSuppression: true, autoGainControl: false };
         if (deviceId) plain.deviceId = { ideal: deviceId };
         return navigator.mediaDevices.getUserMedia({ audio: plain, video: false });
       }
@@ -693,17 +704,17 @@
       return "เปิดไมค์ไม่สำเร็จ ลองอีกครั้ง";
     }
 
-    function voiceConstraints() {
+    function micConstraints() {
       const supported = navigator.mediaDevices.getSupportedConstraints
         ? navigator.mediaDevices.getSupportedConstraints()
         : {};
       const audio = {
-        echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: false,
+        echoCancellation: phoneOnly,
       };
-      if (supported.voiceIsolation) audio.voiceIsolation = true;
-      if (supported.echoCancellationMode) audio.echoCancellationMode = "all";
+      if (phoneOnly && supported.voiceIsolation) audio.voiceIsolation = true;
+      if (phoneOnly && supported.echoCancellationMode) audio.echoCancellationMode = "all";
       if (supported.channelCount) audio.channelCount = { ideal: 1 };
       if (supported.sampleRate) audio.sampleRate = { ideal: 48000 };
       return audio;
