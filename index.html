@@ -428,7 +428,7 @@
 
     <footer>
       <button class="power" id="power" type="button">เปิด</button>
-      <p class="hint" id="hint">เชื่อมลำโพงบลูทูธ แล้วกดเปิด<br>ปรับความดังที่เครื่องเสียง</p>
+      <p class="hint" id="hint">พูดใกล้โทรศัพท์ เสียงไกล เสียงลม และเสียงอากาศจะไม่ดัง<br>เชื่อมลำโพงบลูทูธ แล้วกดเปิด ปรับความดังที่เครื่องเสียง</p>
     </footer>
   </div>
   <p class="toast" id="toast" role="status"></p>
@@ -448,7 +448,7 @@
     const canvas = document.getElementById("meter");
     const ctx2d = canvas.getContext("2d");
     const RING = 603.2;
-    const HINT = "เชื่อมลำโพงบลูทูธ แล้วกดเปิด<br>ปรับความดังที่เครื่องเสียง";
+    const HINT = "พูดใกล้โทรศัพท์ เสียงไกล เสียงลม และเสียงอากาศจะไม่ดัง<br>เชื่อมลำโพงบลูทูธ แล้วกดเปิด ปรับความดังที่เครื่องเสียง";
     const PHONE_HINT = "เสียงออกแค่ลำโพงเครื่องนี้ ทั้งโทรศัพท์และคอม<br>ไม่ส่งไปลำโพงนอก ปิดตัวเลือกนี้เมื่อจะส่งออกไป";
     // Below full scale so the feed does not blast like a media player.
     // The mixer still sets the show volume. Phone check is quieter
@@ -461,8 +461,15 @@
     let nodes = [];
     let gainNode = null;
     let analyser = null;
+    let sense = null;
+    let gateNode = null;
     let wave = null;
     let freq = null;
+    let senseWave = null;
+    let senseFreq = null;
+    let gateOpen = false;
+    let gateTarget = 0;
+    let quietSince = 0;
     let live = false;
     let arming = false;
     let raf = 0;
@@ -494,6 +501,9 @@
       levelRing.style.strokeDashoffset = String(RING);
       hint.classList.remove("warn");
       hint.innerHTML = hintHtml();
+      gateOpen = false;
+      gateTarget = 0;
+      quietSince = 0;
       stopMeter();
     }
 
@@ -603,7 +613,7 @@
       } catch (err) {
         const retry = err && (err.name === "OverconstrainedError" || err.name === "ConstraintNotSatisfiedError" || err.name === "NotFoundError");
         if (!retry) throw err;
-        const plain = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+        const plain = { echoCancellation: true, noiseSuppression: true, autoGainControl: false };
         if (deviceId) plain.deviceId = { ideal: deviceId };
         return navigator.mediaDevices.getUserMedia({ audio: plain, video: false });
       }
@@ -617,6 +627,8 @@
       nodes = [];
       gainNode = null;
       analyser = null;
+      sense = null;
+      gateNode = null;
       buildChain(audioCtx.createMediaStreamSource(stream));
       if (live) startMeter();
     }
@@ -649,7 +661,7 @@
       powerBtn.textContent = "ปิด";
       powerBtn.disabled = false;
       pillText.textContent = "เปิด";
-      stateText.textContent = "พูดได้เลย";
+      stateText.textContent = "พูดใกล้ๆ โทรศัพท์";
       startMeter();
     }
 
@@ -688,7 +700,7 @@
       const audio = {
         echoCancellation: true,
         noiseSuppression: true,
-        autoGainControl: true,
+        autoGainControl: false,
       };
       if (supported.voiceIsolation) audio.voiceIsolation = true;
       if (supported.echoCancellationMode) audio.echoCancellationMode = "all";
@@ -697,15 +709,37 @@
       return audio;
     }
 
+    function makeHighpass(ctx, hz) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = "highpass";
+      filter.frequency.value = hz;
+      filter.Q.value = 0.707;
+      return filter;
+    }
+
     function buildChain(source) {
       const ctx = audioCtx;
-      const highpass = ctx.createBiquadFilter();
-      highpass.type = "highpass";
-      highpass.frequency.value = 100;
-      highpass.Q.value = 0.707;
+      const windLow = makeHighpass(ctx, 170);
+      const windHigh = makeHighpass(ctx, 170);
+      const airCut = ctx.createBiquadFilter();
+      airCut.type = "lowpass";
+      airCut.frequency.value = 6800;
+      airCut.Q.value = 0.707;
+
+      sense = ctx.createAnalyser();
+      sense.fftSize = 2048;
+      sense.smoothingTimeConstant = 0.35;
+      senseWave = new Uint8Array(sense.fftSize);
+      senseFreq = new Uint8Array(sense.frequencyBinCount);
+
+      gateNode = ctx.createGain();
+      gateNode.gain.setValueAtTime(0, ctx.currentTime);
+      gateOpen = false;
+      gateTarget = 0;
+      quietSince = 0;
 
       gainNode = ctx.createGain();
-      gainNode.gain.setValueAtTime(0, ctx.currentTime);
+      gainNode.gain.setValueAtTime(outputLevel(), ctx.currentTime);
 
       analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
@@ -713,12 +747,64 @@
       wave = new Uint8Array(analyser.fftSize);
       freq = new Uint8Array(analyser.frequencyBinCount);
 
-      source.connect(highpass);
-      highpass.connect(gainNode);
+      source.connect(windLow);
+      windLow.connect(windHigh);
+      windHigh.connect(airCut);
+      airCut.connect(sense);
+      sense.connect(gateNode);
+      gateNode.connect(gainNode);
       gainNode.connect(analyser);
       analyser.connect(ctx.destination);
-      nodes = [source, highpass, gainNode, analyser];
-      gainNode.gain.linearRampToValueAtTime(outputLevel(), ctx.currentTime + 0.04);
+      nodes = [source, windLow, windHigh, airCut, sense, gateNode, gainNode, analyser];
+    }
+
+    function bandStats(data, sampleRate, fftSize, loHz, hiHz) {
+      const hzPerBin = sampleRate / fftSize;
+      const start = Math.max(1, Math.floor(loHz / hzPerBin));
+      const end = Math.min(data.length - 1, Math.ceil(hiHz / hzPerBin));
+      if (end <= start) return { mean: 0, peak: 0 };
+      let sum = 0;
+      let peak = 0;
+      for (let i = start; i <= end; i++) {
+        sum += data[i];
+        if (data[i] > peak) peak = data[i];
+      }
+      return { mean: sum / (end - start + 1), peak };
+    }
+
+    function updateGate() {
+      if (!sense || !gateNode || !audioCtx) return;
+      sense.getByteTimeDomainData(senseWave);
+      sense.getByteFrequencyData(senseFreq);
+      let sum = 0;
+      for (let i = 0; i < senseWave.length; i++) {
+        const v = (senseWave[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / senseWave.length);
+      const rate = audioCtx.sampleRate || 48000;
+      const low = bandStats(senseFreq, rate, sense.fftSize, 40, 180);
+      const speech = bandStats(senseFreq, rate, sense.fftSize, 300, 3400);
+      const hiss = bandStats(senseFreq, rate, sense.fftSize, 6000, 10000);
+      const close = rms >= 0.028 && speech.mean >= 48 && speech.peak >= 70;
+      const windy = low.mean > speech.mean * 0.85;
+      const airy = hiss.mean > speech.mean * 0.9 && speech.peak < speech.mean * 1.6;
+      const voiced = close && !windy && !airy;
+      const still = rms >= 0.014 && speech.mean >= 30;
+      const now = performance.now();
+      if (voiced) {
+        gateOpen = true;
+        quietSince = 0;
+      } else if (gateOpen && !still) {
+        if (!quietSince) quietSince = now;
+        if (now - quietSince > 170) gateOpen = false;
+      } else {
+        quietSince = 0;
+      }
+      const target = gateOpen ? 1 : 0;
+      if (target === gateTarget) return;
+      gateTarget = target;
+      gateNode.gain.setTargetAtTime(target, audioCtx.currentTime, target ? 0.012 : 0.035);
     }
 
     async function startMic() {
@@ -766,6 +852,8 @@
       nodes = [];
       gainNode = null;
       analyser = null;
+      sense = null;
+      gateNode = null;
       if (wakeLock) {
         wakeLock.release().catch(() => {});
         wakeLock = null;
@@ -793,6 +881,7 @@
       cancelAnimationFrame(raf);
       const draw = () => {
         if (!live || !analyser) return;
+        updateGate();
         analyser.getByteTimeDomainData(wave);
         analyser.getByteFrequencyData(freq);
         let sum = 0;
