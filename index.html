@@ -449,12 +449,12 @@
     const ctx2d = canvas.getContext("2d");
     const RING = 603.2;
     const HINT = "เชื่อมลำโพงบลูทูธ แล้วกดเปิด<br>ปรับความดังที่เครื่องเสียง";
-    const PHONE_HINT = "เสียงจะออกที่ลำโพงโทรศัพท์ เพื่อเช็กก่อน<br>ปิดตัวเลือกนี้ในเมนูเมื่อจะส่งไปลำโพง";
+    const PHONE_HINT = "เสียงเช็กในเครื่องจะเบา เพื่อไม่ให้ดังวิ่ง<br>ปิดตัวเลือกนี้เมื่อจะส่งไปลำโพง";
     // Below full scale so the feed does not blast like a media player.
     // The mixer still sets the show volume. Phone check is quieter
     // because the mic and speaker are on the same handset.
-    const MIC_LEVEL = 0.32;
-    const PHONE_LEVEL = 0.1;
+    const MIC_LEVEL = 0.4;
+    const PHONE_LEVEL = 0.12;
 
     let audioCtx = null;
     let stream = null;
@@ -471,7 +471,7 @@
     let hotFrames = 0;
     let phoneOnly = false;
     let ducked = false;
-    let gateReady = false;
+    let voiceReady = false;
 
     function say(message) {
       toast.textContent = message;
@@ -604,42 +604,61 @@
       return "เปิดไมค์ไม่สำเร็จ ลองอีกครั้ง";
     }
 
-    async function ensureGate() {
-      if (gateReady || !audioCtx.audioWorklet) return;
+    async function ensureVoice() {
+      if (voiceReady || !audioCtx.audioWorklet) return;
       const code = `
-        class MicGate extends AudioWorkletProcessor {
+        class MicVoice extends AudioWorkletProcessor {
           constructor() {
             super();
             this.env = 0;
-            this.gain = 0;
+            this.gain = 0.2;
+            this.phase = 0;
+            this.i1 = { x: 0, y: 0 };
+            this.i2 = { x: 0, y: 0 };
+            this.q1 = { x: 0, y: 0 };
+            this.q2 = { x: 0, y: 0 };
+          }
+          allpass(x, s, a) {
+            const y = a * (x - s.y) + s.x;
+            s.x = x;
+            s.y = y;
+            return y;
           }
           process(inputs, outputs) {
             const input = inputs[0];
             const output = outputs[0];
-            if (!input || !input[0]) return true;
+            if (!input || !input[0] || !output || !output[0]) return true;
             const ch = input[0];
+            const dst = output[0];
+            const dphi = 2 * Math.PI * 5 / sampleRate;
             let sum = 0;
             for (let i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
-            const rms = Math.sqrt(sum / ch.length);
-            this.env = Math.max(rms, this.env * 0.96);
-            const open = this.env > 0.012;
-            const target = open ? 1 : 0;
-            this.gain += (target - this.gain) * (open ? 0.45 : 0.04);
-            for (let c = 0; c < output.length; c++) {
-              const src = input[c] || ch;
-              const dst = output[c];
-              for (let i = 0; i < dst.length; i++) dst[i] = src[i] * this.gain;
+            const rms = Math.sqrt(sum / Math.max(1, ch.length));
+            this.env = Math.max(rms, this.env * 0.97);
+            const open = this.env > 0.008;
+            const target = open ? 1 : 0.18;
+            this.gain += (target - this.gain) * (open ? 0.35 : 0.03);
+            for (let i = 0; i < ch.length; i++) {
+              const x = ch[i] * this.gain;
+              const iSig = this.allpass(this.allpass(x, this.i1, 0.6923878), this.i2, 0.9360654);
+              const qSig = this.allpass(this.allpass(x, this.q1, 0.4022133), this.q2, 0.8561711);
+              const c = Math.cos(this.phase);
+              const s = Math.sin(this.phase);
+              dst[i] = iSig * c - qSig * s;
+              this.phase += dphi;
+              if (this.phase > 6.283185307) this.phase -= 6.283185307;
             }
+            if (output[1]) output[1].set(dst);
             return true;
           }
         }
-        registerProcessor("mic-gate", MicGate);
+        registerProcessor("mic-voice", MicVoice);
       `;
       const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
       try {
         await audioCtx.audioWorklet.addModule(url);
-        gateReady = true;
-      } catch { /* keep the chain without a gate */ }
+        voiceReady = true;
+      } catch { /* chain still runs with the limiter */ }
       URL.revokeObjectURL(url);
     }
 
@@ -647,18 +666,18 @@
       const ctx = audioCtx;
       const highpass = ctx.createBiquadFilter();
       highpass.type = "highpass";
-      highpass.frequency.value = 120;
+      highpass.frequency.value = 140;
       highpass.Q.value = 0.7;
 
       gainNode = ctx.createGain();
       gainNode.gain.setValueAtTime(0, ctx.currentTime);
 
       const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = -12;
-      limiter.knee.value = 0;
+      limiter.threshold.value = -10;
+      limiter.knee.value = 2;
       limiter.ratio.value = 20;
-      limiter.attack.value = 0.002;
-      limiter.release.value = 0.08;
+      limiter.attack.value = 0.001;
+      limiter.release.value = 0.06;
 
       analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
@@ -669,11 +688,11 @@
       let tail = highpass;
       nodes = [source, highpass, gainNode, limiter, analyser];
       source.connect(highpass);
-      if (gateReady) {
-        const gate = new AudioWorkletNode(ctx, "mic-gate");
-        highpass.connect(gate);
-        tail = gate;
-        nodes.push(gate);
+      if (voiceReady) {
+        const voice = new AudioWorkletNode(ctx, "mic-voice");
+        highpass.connect(voice);
+        tail = voice;
+        nodes.push(voice);
       }
       tail.connect(gainNode);
       gainNode.connect(limiter);
@@ -721,7 +740,7 @@
         } else {
           await applyOutput();
         }
-        await ensureGate();
+        await ensureVoice();
         buildChain(audioCtx.createMediaStreamSource(stream));
         setLive();
         try { wakeLock = await navigator.wakeLock.request("screen"); } catch { /* optional */ }
@@ -783,14 +802,14 @@
         const rms = Math.sqrt(sum / wave.length);
         const level = Math.max(0, Math.min(1, Math.pow(rms / 0.18, 0.65)));
         levelRing.style.strokeDashoffset = String(RING * (1 - level));
-        if (rms > 0.16) hotFrames += 1;
-        else hotFrames = Math.max(0, hotFrames - 2);
-        if (hotFrames > 6 && !ducked) {
+        if (rms > 0.48) hotFrames += 1;
+        else hotFrames = Math.max(0, hotFrames - 1);
+        if (hotFrames > 18 && !ducked) {
           ducked = true;
-          applyLevel(0.008);
+          applyLevel(0.01);
         } else if (hotFrames === 0 && ducked) {
           ducked = false;
-          applyLevel(0.2);
+          applyLevel(0.25);
         }
         const howling = ducked;
         document.body.classList.toggle("hot", howling);
@@ -852,8 +871,11 @@
       }
     });
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && live && navigator.wakeLock) {
-        navigator.wakeLock.request("screen").then((lock) => { wakeLock = lock; }).catch(() => {});
+      if (document.visibilityState === "visible" && live) {
+        if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+        if (navigator.wakeLock) {
+          navigator.wakeLock.request("screen").then((lock) => { wakeLock = lock; }).catch(() => {});
+        }
       }
     });
 
