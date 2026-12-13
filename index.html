@@ -450,9 +450,11 @@
     const RING = 603.2;
     const HINT = "เชื่อมลำโพงบลูทูธ แล้วกดเปิด<br>ปรับความดังที่เครื่องเสียง";
     const PHONE_HINT = "เสียงจะออกที่ลำโพงโทรศัพท์ เพื่อเช็กก่อน<br>ปิดตัวเลือกนี้ในเมนูเมื่อจะส่งไปลำโพง";
-    // Unity gain: the phone passes the mic through at its normal level,
-    // the same job as a wireless mic. The mixer sets the loudness.
-    const MIC_LEVEL = 1;
+    // Below full scale so the feed does not blast like a media player.
+    // The mixer still sets the show volume. Phone check is quieter
+    // because the mic and speaker are on the same handset.
+    const MIC_LEVEL = 0.32;
+    const PHONE_LEVEL = 0.1;
 
     let audioCtx = null;
     let stream = null;
@@ -468,6 +470,8 @@
     let toastTimer = 0;
     let hotFrames = 0;
     let phoneOnly = false;
+    let ducked = false;
+    let gateReady = false;
 
     function say(message) {
       toast.textContent = message;
@@ -488,7 +492,19 @@
       levelRing.style.strokeDashoffset = String(RING);
       hint.classList.remove("warn");
       hint.innerHTML = hintHtml();
+      ducked = false;
+      hotFrames = 0;
       stopMeter();
+    }
+
+    function outputLevel() {
+      const base = phoneOnly ? PHONE_LEVEL : MIC_LEVEL;
+      return ducked ? base * 0.25 : base;
+    }
+
+    function applyLevel(time) {
+      if (!gainNode || !audioCtx) return;
+      gainNode.gain.setTargetAtTime(outputLevel(), audioCtx.currentTime, time);
     }
 
     function hintHtml() {
@@ -538,12 +554,15 @@
       phoneOnly = next;
       paintPhoneOnly();
       if (!hint.classList.contains("warn")) hint.innerHTML = hintHtml();
+      ducked = false;
+      if (live) applyLevel(0.05);
       if (!audioCtx) return;
       const ok = await applyOutput();
       if (next && !ok) {
         phoneOnly = false;
         paintPhoneOnly();
         if (!hint.classList.contains("warn")) hint.innerHTML = hintHtml();
+        if (live) applyLevel(0.05);
         say("เครื่องนี้สลับมาลำโพงโทรศัพท์ไม่ได้ ถอดบลูทูธชั่วคราวเพื่อเช็กในเครื่อง");
       }
     }
@@ -585,15 +604,61 @@
       return "เปิดไมค์ไม่สำเร็จ ลองอีกครั้ง";
     }
 
+    async function ensureGate() {
+      if (gateReady || !audioCtx.audioWorklet) return;
+      const code = `
+        class MicGate extends AudioWorkletProcessor {
+          constructor() {
+            super();
+            this.env = 0;
+            this.gain = 0;
+          }
+          process(inputs, outputs) {
+            const input = inputs[0];
+            const output = outputs[0];
+            if (!input || !input[0]) return true;
+            const ch = input[0];
+            let sum = 0;
+            for (let i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
+            const rms = Math.sqrt(sum / ch.length);
+            this.env = Math.max(rms, this.env * 0.96);
+            const open = this.env > 0.012;
+            const target = open ? 1 : 0;
+            this.gain += (target - this.gain) * (open ? 0.45 : 0.04);
+            for (let c = 0; c < output.length; c++) {
+              const src = input[c] || ch;
+              const dst = output[c];
+              for (let i = 0; i < dst.length; i++) dst[i] = src[i] * this.gain;
+            }
+            return true;
+          }
+        }
+        registerProcessor("mic-gate", MicGate);
+      `;
+      const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+      try {
+        await audioCtx.audioWorklet.addModule(url);
+        gateReady = true;
+      } catch { /* keep the chain without a gate */ }
+      URL.revokeObjectURL(url);
+    }
+
     function buildChain(source) {
       const ctx = audioCtx;
       const highpass = ctx.createBiquadFilter();
       highpass.type = "highpass";
-      highpass.frequency.value = 80;
+      highpass.frequency.value = 120;
       highpass.Q.value = 0.7;
 
       gainNode = ctx.createGain();
       gainNode.gain.setValueAtTime(0, ctx.currentTime);
+
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -12;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.08;
 
       analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
@@ -601,12 +666,21 @@
       wave = new Uint8Array(analyser.fftSize);
       freq = new Uint8Array(analyser.frequencyBinCount);
 
+      let tail = highpass;
+      nodes = [source, highpass, gainNode, limiter, analyser];
       source.connect(highpass);
-      highpass.connect(gainNode);
-      gainNode.connect(analyser);
+      if (gateReady) {
+        const gate = new AudioWorkletNode(ctx, "mic-gate");
+        highpass.connect(gate);
+        tail = gate;
+        nodes.push(gate);
+      }
+      tail.connect(gainNode);
+      gainNode.connect(limiter);
+      limiter.connect(analyser);
       analyser.connect(ctx.destination);
-      nodes = [source, highpass, gainNode, analyser];
-      gainNode.gain.linearRampToValueAtTime(MIC_LEVEL, ctx.currentTime + 0.08);
+      ducked = false;
+      gainNode.gain.linearRampToValueAtTime(outputLevel(), ctx.currentTime + 0.08);
     }
 
     async function startMic() {
@@ -647,6 +721,7 @@
         } else {
           await applyOutput();
         }
+        await ensureGate();
         buildChain(audioCtx.createMediaStreamSource(stream));
         setLive();
         try { wakeLock = await navigator.wakeLock.request("screen"); } catch { /* optional */ }
@@ -708,13 +783,20 @@
         const rms = Math.sqrt(sum / wave.length);
         const level = Math.max(0, Math.min(1, Math.pow(rms / 0.18, 0.65)));
         levelRing.style.strokeDashoffset = String(RING * (1 - level));
-        if (rms > 0.22) hotFrames += 1;
-        else hotFrames = Math.max(0, hotFrames - 1);
-        const howling = hotFrames > 18;
+        if (rms > 0.16) hotFrames += 1;
+        else hotFrames = Math.max(0, hotFrames - 2);
+        if (hotFrames > 6 && !ducked) {
+          ducked = true;
+          applyLevel(0.008);
+        } else if (hotFrames === 0 && ducked) {
+          ducked = false;
+          applyLevel(0.2);
+        }
+        const howling = ducked;
         document.body.classList.toggle("hot", howling);
         if (howling) {
           hint.classList.add("warn");
-          hint.textContent = "ขยับโทรให้ห่างลำโพง จะได้ไม่เสียงหวีด";
+          hint.textContent = "เสียงเริ่มดังวิ่ง วางโทรให้ห่างลำโพง";
         } else if (hint.classList.contains("warn")) {
           hint.classList.remove("warn");
           hint.innerHTML = hintHtml();
