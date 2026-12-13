@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e0d0b">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="ไมค์">
+  <title>ไมค์</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <style>
+    :root {
+      --bg: #0e0d0b;
+      --cream: #f3ecdf;
+      --muted: #c9bfb2;
+      --dim: #8d8378;
+      --line: rgba(243, 236, 223, 0.14);
+      --amber: #e8a15a;
+      --live: #ff3b30;
+      --safe-t: env(safe-area-inset-top);
+      --safe-b: env(safe-area-inset-bottom);
+      color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--cream);
+      font-family: "Noto Sans Thai", "Leelawadee UI", "Sarabun", sans-serif;
+      overscroll-behavior: none;
+    }
+
+    body {
+      min-height: 100dvh;
+      background:
+        radial-gradient(ellipse at 50% 36%, rgba(232, 161, 90, 0.16), transparent 46%),
+        var(--bg);
+      transition: background 0.45s ease;
+    }
+
+    body.live {
+      background:
+        radial-gradient(ellipse at 50% 36%, rgba(255, 59, 48, 0.22), transparent 42%),
+        var(--bg);
+    }
+
+    .stage {
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      padding: calc(18px + var(--safe-t)) 22px calc(16px + var(--safe-b));
+      max-width: 520px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      margin: 0;
+      font-size: 28px;
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      line-height: 1;
+    }
+
+    .tag {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 4px;
+      padding: 7px 12px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .pill i {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--dim);
+      display: block;
+    }
+
+    body.live .pill {
+      color: #ffd0cc;
+      border-color: rgba(255, 59, 48, 0.45);
+      background: rgba(255, 59, 48, 0.12);
+    }
+
+    body.live .pill i {
+      background: var(--live);
+      box-shadow: 0 0 0 4px rgba(255, 59, 48, 0.18);
+      animation: blink 1.2s ease-in-out infinite;
+    }
+
+    main {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+    }
+
+    .mic-wrap {
+      position: relative;
+      width: min(68vw, 280px, 42vh);
+      aspect-ratio: 1;
+    }
+
+    .ripples {
+      position: absolute;
+      inset: 6%;
+      border-radius: 50%;
+      pointer-events: none;
+    }
+
+    .ripples span {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+    }
+
+    body.live .ripples span { animation: pulse 2.2s ease-out infinite; }
+    body.live .ripples span:nth-child(2) { animation-delay: 0.7s; }
+
+    @keyframes pulse {
+      0% { transform: scale(0.86); border: 1px solid rgba(255, 59, 48, 0.45); opacity: 1; }
+      100% { transform: scale(1.28); border: 1px solid rgba(255, 59, 48, 0); opacity: 0; }
+    }
+
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    .mic {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+    }
+
+    .mic:focus-visible, .power:focus-visible {
+      outline: 2px solid var(--amber);
+      outline-offset: 6px;
+    }
+
+    .mic svg { width: 100%; height: 100%; display: block; }
+
+    .ring-track, .ring-level {
+      fill: none;
+      stroke-width: 2.2;
+      stroke-linecap: round;
+    }
+
+    .ring-track { stroke: rgba(243, 236, 223, 0.12); }
+
+    .ring-level {
+      stroke: var(--amber);
+      stroke-dasharray: 603.2;
+      stroke-dashoffset: 603.2;
+      transform-origin: 100px 100px;
+      transform: rotate(-90deg);
+    }
+
+    body.hot .ring-level { stroke: var(--live); }
+    .led { fill: #3a3330; transition: fill 0.2s ease; }
+    body.live .led { fill: var(--live); }
+
+    .state {
+      margin: 0;
+      min-height: 28px;
+      font-size: 18px;
+      font-weight: 500;
+    }
+
+    canvas {
+      width: min(78vw, 320px);
+      height: 42px;
+      display: block;
+    }
+
+    footer { display: flex; flex-direction: column; gap: 14px; }
+
+    .power {
+      height: 58px;
+      border-radius: 999px;
+      border: 1px solid rgba(243, 236, 223, 0.28);
+      background: transparent;
+      color: var(--cream);
+      font: inherit;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body.live .power {
+      background: var(--live);
+      border-color: transparent;
+      color: #fff;
+    }
+
+    .power:disabled { opacity: 0.6; }
+
+    .hint {
+      margin: 0;
+      color: var(--dim);
+      font-size: 13px;
+      line-height: 1.55;
+      text-align: center;
+    }
+
+    .hint.warn { color: var(--amber); }
+
+    .toast {
+      position: fixed;
+      left: 22px;
+      right: 22px;
+      bottom: calc(16px + var(--safe-b));
+      margin: 0 auto;
+      max-width: 476px;
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: #241c18;
+      color: var(--cream);
+      border: 1px solid rgba(232, 161, 90, 0.35);
+      font-size: 14px;
+      line-height: 1.5;
+      opacity: 0;
+      pointer-events: none;
+      transition: 0.25s ease;
+    }
+
+    .toast.show { opacity: 1; }
+
+    @media (max-height: 720px) {
+      .mic-wrap { width: min(40vh, 200px); }
+      .brand { font-size: 24px; }
+      canvas { height: 28px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .ripples span, .pill i, body, .led, .toast { animation: none; transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <header>
+      <div>
+        <h1 class="brand">ไมค์</h1>
+        <p class="tag">พูดใส่โทรศัพท์ เสียงออกที่ลำโพง</p>
+      </div>
+      <div class="pill" id="pill"><i></i><span id="pillText">ปิด</span></div>
+    </header>
+
+    <main>
+      <div class="mic-wrap">
+        <div class="ripples" aria-hidden="true"><span></span><span></span></div>
+        <button class="mic" id="mic" type="button" aria-pressed="false" aria-label="เปิด">
+          <svg viewBox="0 0 200 200" aria-hidden="true">
+            <defs>
+              <radialGradient id="metal" cx="32%" cy="28%" r="75%">
+                <stop offset="0%" stop-color="#5c5148"/>
+                <stop offset="48%" stop-color="#2a241f"/>
+                <stop offset="100%" stop-color="#120f0d"/>
+              </radialGradient>
+              <clipPath id="face"><circle cx="100" cy="100" r="74"/></clipPath>
+            </defs>
+            <circle class="ring-track" cx="100" cy="100" r="96"/>
+            <circle class="ring-level" id="levelRing" cx="100" cy="100" r="96"/>
+            <circle cx="100" cy="100" r="82" fill="url(#metal)"/>
+            <g clip-path="url(#face)" stroke="rgba(243,236,223,0.28)" stroke-width="1" fill="none">
+              <path d="M26 58h148M26 70h148M26 82h148M26 94h148M26 106h148M26 118h148M26 130h148M26 142h148"/>
+            </g>
+            <circle cx="100" cy="100" r="74" fill="none" stroke="rgba(243,236,223,0.22)"/>
+            <circle class="led" cx="100" cy="158" r="3.2"/>
+          </svg>
+        </button>
+      </div>
+      <p class="state" id="state">กดเปิดเพื่อพูด</p>
+      <canvas id="meter" width="640" height="84" aria-hidden="true"></canvas>
+    </main>
+
+    <footer>
+      <button class="power" id="power" type="button">เปิด</button>
+      <p class="hint" id="hint">เชื่อมลำโพงบลูทูธ แล้วกดเปิด<br>ปรับความดังที่เครื่องเสียง</p>
+    </footer>
+  </div>
+  <p class="toast" id="toast" role="status"></p>
+
+  <script>
+    const micBtn = document.getElementById("mic");
+    const powerBtn = document.getElementById("power");
+    const pillText = document.getElementById("pillText");
+    const stateText = document.getElementById("state");
+    const hint = document.getElementById("hint");
+    const toast = document.getElementById("toast");
+    const levelRing = document.getElementById("levelRing");
+    const canvas = document.getElementById("meter");
+    const ctx2d = canvas.getContext("2d");
+    const RING = 603.2;
+    const HINT = "เชื่อมลำโพงบลูทูธ แล้วกดเปิด<br>ปรับความดังที่เครื่องเสียง";
+    // Unity gain: the phone passes the mic through at its normal level,
+    // the same job as a wireless mic. The mixer sets the loudness.
+    const MIC_LEVEL = 1;
+
+    let audioCtx = null;
+    let stream = null;
+    let nodes = [];
+    let gainNode = null;
+    let analyser = null;
+    let wave = null;
+    let freq = null;
+    let live = false;
+    let arming = false;
+    let raf = 0;
+    let wakeLock = null;
+    let toastTimer = 0;
+    let hotFrames = 0;
+
+    function say(message) {
+      toast.textContent = message;
+      toast.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove("show"), 4200);
+    }
+
+    function setIdle() {
+      live = false;
+      document.body.classList.remove("live", "hot");
+      micBtn.setAttribute("aria-pressed", "false");
+      micBtn.setAttribute("aria-label", "เปิด");
+      powerBtn.textContent = "เปิด";
+      powerBtn.disabled = false;
+      pillText.textContent = "ปิด";
+      stateText.textContent = "กดเปิดเพื่อพูด";
+      levelRing.style.strokeDashoffset = String(RING);
+      hint.classList.remove("warn");
+      hint.innerHTML = HINT;
+      stopMeter();
+    }
+
+    function setLive() {
+      live = true;
+      document.body.classList.add("live");
+      micBtn.setAttribute("aria-pressed", "true");
+      micBtn.setAttribute("aria-label", "ปิด");
+      powerBtn.textContent = "ปิด";
+      powerBtn.disabled = false;
+      pillText.textContent = "เปิด";
+      stateText.textContent = "พูดได้เลย";
+      startMeter();
+    }
+
+    async function ensureContext() {
+      if (!window.isSecureContext) {
+        throw Object.assign(new Error("insecure"), { name: "SecurityError" });
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw Object.assign(new Error("no mic"), { name: "NotFoundError" });
+      }
+      if (navigator.audioSession) {
+        try { navigator.audioSession.type = "play-and-record"; } catch { /* ignore */ }
+      }
+      if (!audioCtx) audioCtx = new AudioContext({ latencyHint: "interactive" });
+      if (audioCtx.state === "suspended") await audioCtx.resume();
+      return audioCtx;
+    }
+
+    function errorText(err) {
+      if (!window.isSecureContext || err.name === "SecurityError") {
+        return "เปิดหน้านี้ใน Chrome แล้วกดเปิดอีกครั้ง";
+      }
+      if (err.name === "NotAllowedError") return "ยังไม่ได้อนุญาตไมค์ กดเปิดอีกครั้ง แล้วกดอนุญาต";
+      if (err.name === "NotFoundError") return "ไม่พบไมโครโฟนบนเครื่องนี้";
+      if (err.name === "NotReadableError") return "ไมค์ถูกแอปอื่นใช้อยู่ ปิดแอปนั้นแล้วกดเปิดใหม่";
+      return "เปิดไมค์ไม่สำเร็จ ลองอีกครั้ง";
+    }
+
+    function buildChain(source) {
+      const ctx = audioCtx;
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = "highpass";
+      highpass.frequency.value = 80;
+      highpass.Q.value = 0.7;
+
+      gainNode = ctx.createGain();
+      gainNode.gain.setValueAtTime(0, ctx.currentTime);
+
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.78;
+      wave = new Uint8Array(analyser.fftSize);
+      freq = new Uint8Array(analyser.frequencyBinCount);
+
+      source.connect(highpass);
+      highpass.connect(gainNode);
+      gainNode.connect(analyser);
+      analyser.connect(ctx.destination);
+      nodes = [source, highpass, gainNode, analyser];
+      gainNode.gain.linearRampToValueAtTime(MIC_LEVEL, ctx.currentTime + 0.08);
+    }
+
+    async function startMic() {
+      if (arming || live) return;
+      arming = true;
+      powerBtn.disabled = true;
+      powerBtn.textContent = "…";
+      pillText.textContent = "กำลังเปิด";
+      stateText.textContent = "กำลังขออนุญาตไมค์";
+      try {
+        await ensureContext();
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            channelCount: 1,
+          },
+          video: false,
+        });
+        const track = stream.getAudioTracks()[0];
+        if (track && track.applyConstraints) {
+          try {
+            await track.applyConstraints({
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+            });
+          } catch { /* device may ignore */ }
+        }
+        buildChain(audioCtx.createMediaStreamSource(stream));
+        setLive();
+        try { wakeLock = await navigator.wakeLock.request("screen"); } catch { /* optional */ }
+      } catch (err) {
+        stopMic(false);
+        setIdle();
+        say(errorText(err));
+      } finally {
+        arming = false;
+      }
+    }
+
+    function stopMic(backToIdle) {
+      if (gainNode && audioCtx) {
+        try { gainNode.gain.setTargetAtTime(0, audioCtx.currentTime, 0.02); } catch { /* closed */ }
+      }
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+        stream = null;
+      }
+      nodes.forEach((node) => { try { node.disconnect(); } catch { /* gone */ } });
+      nodes = [];
+      gainNode = null;
+      analyser = null;
+      if (wakeLock) {
+        wakeLock.release().catch(() => {});
+        wakeLock = null;
+      }
+      if (backToIdle !== false) setIdle();
+    }
+
+    async function toggleMic() {
+      if (live) stopMic();
+      else await startMic();
+    }
+
+    function drawRest() {
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx2d.clearRect(0, 0, w, h);
+      ctx2d.fillStyle = "rgba(243,236,223,0.16)";
+      const bars = 28;
+      const gap = 8;
+      const bw = (w - gap * (bars - 1)) / bars;
+      for (let i = 0; i < bars; i++) ctx2d.fillRect(i * (bw + gap), h / 2 - 2, bw, 4);
+    }
+
+    function startMeter() {
+      cancelAnimationFrame(raf);
+      const draw = () => {
+        if (!live || !analyser) return;
+        analyser.getByteTimeDomainData(wave);
+        analyser.getByteFrequencyData(freq);
+        let sum = 0;
+        for (let i = 0; i < wave.length; i++) {
+          const v = (wave[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / wave.length);
+        const level = Math.max(0, Math.min(1, Math.pow(rms / 0.18, 0.65)));
+        levelRing.style.strokeDashoffset = String(RING * (1 - level));
+        if (rms > 0.22) hotFrames += 1;
+        else hotFrames = Math.max(0, hotFrames - 1);
+        const howling = hotFrames > 18;
+        document.body.classList.toggle("hot", howling);
+        if (howling) {
+          hint.classList.add("warn");
+          hint.textContent = "ขยับโทรให้ห่างลำโพง จะได้ไม่เสียงหวีด";
+        } else if (hint.classList.contains("warn")) {
+          hint.classList.remove("warn");
+          hint.innerHTML = HINT;
+        }
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx2d.clearRect(0, 0, w, h);
+        const bars = 28;
+        const gap = 8;
+        const bw = (w - gap * (bars - 1)) / bars;
+        for (let i = 0; i < bars; i++) {
+          const idx = Math.floor(Math.pow(i / bars, 1.4) * 80);
+          const mag = freq[idx] / 255;
+          const bh = Math.max(4, mag * h);
+          ctx2d.fillStyle = howling ? "rgba(255,59,48,0.9)" : "rgba(243,236,223," + (0.35 + mag * 0.65) + ")";
+          ctx2d.fillRect(i * (bw + gap), (h - bh) / 2, bw, bh);
+        }
+        raf = requestAnimationFrame(draw);
+      };
+      raf = requestAnimationFrame(draw);
+    }
+
+    function stopMeter() {
+      cancelAnimationFrame(raf);
+      drawRest();
+    }
+
+    micBtn.addEventListener("click", toggleMic);
+    powerBtn.addEventListener("click", toggleMic);
+    document.addEventListener("keydown", (event) => {
+      if (event.code === "Space" && event.target === document.body) {
+        event.preventDefault();
+        toggleMic();
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && live && navigator.wakeLock) {
+        navigator.wakeLock.request("screen").then((lock) => { wakeLock = lock; }).catch(() => {});
+      }
+    });
+
+    drawRest();
+
+    if ("serviceWorker" in navigator && window.isSecureContext) {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    }
+  </script>
+</body>
+</html>
