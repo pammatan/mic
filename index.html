@@ -517,13 +517,34 @@
 
     function scoreOutput(device) {
       const label = device.label || "";
-      if (isExternal(label)) return -1;
+      if (!label || isExternal(label)) return -1;
       let score = 0;
       if (/speakerphone|loudspeaker|built-?in|internal|realtek|conexant|laptop|notebook|ลำโพงเครื่อง|ลำโพงในตัว|โทรศัพท์|มือถือ/i.test(label)) score += 6;
-      if ((/\bspeakers?\b|ลำโพง/i.test(label)) && !isExternal(label)) score += 3;
+      if (/\bspeakers?\b|ลำโพง/i.test(label)) score += 3;
       if (/earpiece|receiver/i.test(label)) score += 2;
-      if (score === 0 && device.deviceId && device.deviceId !== "default" && device.deviceId !== "communications") score += 1;
       return score;
+    }
+
+    function scoreInput(device) {
+      const label = device.label || "";
+      if (!label || isExternal(label)) return -1;
+      let score = 0;
+      if (/speakerphone|loudspeaker/i.test(label)) score += 8;
+      if (/built-?in|internal|realtek|conexant|laptop|notebook|microphone array|ไมค์ในตัว|ลำโพงในตัว|โทรศัพท์|มือถือ/i.test(label)) score += 5;
+      if (/\bspeaker\b|ลำโพง/i.test(label)) score += 4;
+      if (/earpiece|receiver/i.test(label)) score += 2;
+      if (/microphone|ไมโครโฟน|default/i.test(label)) score += 1;
+      return score;
+    }
+
+    async function localMicId() {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const best = devices
+        .filter((device) => device.kind === "audioinput" && device.deviceId)
+        .map((device) => ({ device, score: scoreInput(device) }))
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score)[0];
+      return best ? best.device.deviceId : "";
     }
 
     async function chooseLocalSpeaker() {
@@ -572,20 +593,51 @@
       }
     }
 
+    async function openVoiceStream(deviceId) {
+      const withDevice = (audio) => {
+        if (deviceId) audio.deviceId = { exact: deviceId };
+        return audio;
+      };
+      try {
+        return await navigator.mediaDevices.getUserMedia({ audio: withDevice(voiceConstraints()), video: false });
+      } catch (err) {
+        const retry = err && (err.name === "OverconstrainedError" || err.name === "ConstraintNotSatisfiedError" || err.name === "NotFoundError");
+        if (!retry) throw err;
+        const plain = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+        if (deviceId) plain.deviceId = { ideal: deviceId };
+        return navigator.mediaDevices.getUserMedia({ audio: plain, video: false });
+      }
+    }
+
+    async function swapStream(deviceId) {
+      const next = await openVoiceStream(deviceId);
+      if (stream) stream.getTracks().forEach((track) => track.stop());
+      stream = next;
+      nodes.forEach((node) => { try { node.disconnect(); } catch { /* gone */ } });
+      nodes = [];
+      gainNode = null;
+      analyser = null;
+      buildChain(audioCtx.createMediaStreamSource(stream));
+      if (live) startMeter();
+    }
+
     async function setPhoneOnly(next) {
       phoneOnly = next;
       paintPhoneOnly();
       if (!hint.classList.contains("warn")) hint.innerHTML = hintHtml();
-      const ok = await applyOutput();
-      if (live) applyLevel(0.05);
-      if (next && !ok) {
+      if (!live) return;
+      try {
+        const id = next ? await localMicId() : "";
+        if (id || !next) await swapStream(id);
+        await applyOutput();
+        applyLevel(0.05);
+      } catch {
         phoneOnly = false;
         deviceSinkId = "";
         paintPhoneOnly();
         if (!hint.classList.contains("warn")) hint.innerHTML = hintHtml();
-        if (live) applyLevel(0.05);
         try { if (audioCtx && audioCtx.setSinkId) await audioCtx.setSinkId(""); } catch { /* ignore */ }
-        say("ยังสลับมาลำโพงเครื่องไม่ได้ เลือก Speaker หรือลำโพงโทรศัพท์ อย่าเลือกบลูทูธ");
+        say("ยังสลับมาลำโพงเครื่องไม่ได้");
       }
     }
 
@@ -678,34 +730,18 @@
       stateText.textContent = "กำลังขออนุญาตไมค์";
       try {
         await ensureContext();
-        let streamTry;
-        try {
-          streamTry = await navigator.mediaDevices.getUserMedia({ audio: voiceConstraints(), video: false });
-        } catch (err) {
-          if (err && (err.name === "OverconstrainedError" || err.name === "ConstraintNotSatisfiedError")) {
-            streamTry = await navigator.mediaDevices.getUserMedia({
-              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-              video: false,
-            });
-          } else {
-            throw err;
-          }
-        }
-        stream = streamTry;
-        const track = stream.getAudioTracks()[0];
-        if (track && track.applyConstraints) {
-          try { await track.applyConstraints(voiceConstraints()); } catch { /* device may ignore */ }
-        }
+        stream = await openVoiceStream("");
         if (phoneOnly) {
-          const routed = await applyOutput();
-          if (!routed) {
-            phoneOnly = false;
-            paintPhoneOnly();
-            say("ยังสลับมาลำโพงเครื่องไม่ได้ เลือก Speaker หรือลำโพงโทรศัพท์ อย่าเลือกบลูทูธ");
+          const id = await localMicId();
+          const current = stream.getAudioTracks()[0];
+          const currentId = current && current.getSettings ? current.getSettings().deviceId : "";
+          if (id && id !== currentId) {
+            const next = await openVoiceStream(id);
+            stream.getTracks().forEach((track) => track.stop());
+            stream = next;
           }
-        } else {
-          await applyOutput();
         }
+        await applyOutput();
         buildChain(audioCtx.createMediaStreamSource(stream));
         setLive();
         try { wakeLock = await navigator.wakeLock.request("screen"); } catch { /* optional */ }
