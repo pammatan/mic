@@ -389,8 +389,8 @@
         <div class="menu" id="menu" hidden>
           <button class="menu-item" id="phoneOut" type="button" aria-pressed="false">
             <span>
-              <strong>เสียงออกที่โทรศัพท์</strong>
-              <small>เช็กในเครื่องก่อน ปิดแล้วส่งไปลำโพง</small>
+              <strong>ลำโพงเครื่อง</strong>
+              <small>ออกแค่ลำโพงโทรศัพท์หรือคอม ไม่ไปลำโพงนอก</small>
             </span>
             <span class="switch" aria-hidden="true"></span>
           </button>
@@ -449,7 +449,7 @@
     const ctx2d = canvas.getContext("2d");
     const RING = 603.2;
     const HINT = "เชื่อมลำโพงบลูทูธ แล้วกดเปิด<br>ปรับความดังที่เครื่องเสียง";
-    const PHONE_HINT = "เสียงเช็กในเครื่องจะเบา เพื่อไม่ให้ดังวิ่ง<br>ปิดตัวเลือกนี้เมื่อจะส่งไปลำโพง";
+    const PHONE_HINT = "เสียงออกแค่ลำโพงเครื่องนี้ ทั้งโทรศัพท์และคอม<br>ไม่ส่งไปลำโพงนอก ปิดตัวเลือกนี้เมื่อจะส่งออกไป";
     // Below full scale so the feed does not blast like a media player.
     // The mixer still sets the show volume. Phone check is quieter
     // because the mic and speaker are on the same handset.
@@ -471,6 +471,11 @@
     let hotFrames = 0;
     let phoneOnly = false;
     let ducked = false;
+    let deviceSinkId = "";
+
+    function isExternal(label) {
+      return /bluetooth|airpod|a2dp|headset|earbud|\bbuds\b|หูฟัง|soundbar|\bhdmi\b/i.test(label || "");
+    }
 
     function say(message) {
       toast.textContent = message;
@@ -512,39 +517,62 @@
 
     function paintPhoneOnly() {
       phoneOut.setAttribute("aria-pressed", phoneOnly ? "true" : "false");
-      tag.textContent = phoneOnly ? "เช็กเสียงที่ลำโพงโทรศัพท์" : "พูดใส่โทรศัพท์ เสียงออกที่ลำโพง";
+      tag.textContent = phoneOnly ? "ออกที่ลำโพงเครื่อง" : "พูดใส่โทรศัพท์ เสียงออกที่ลำโพง";
     }
 
     function scoreOutput(device) {
       const label = device.label || "";
-      if (/bluetooth|airpod|headset|a2dp|\bbuds\b|หูฟัง/i.test(label)) return -1;
-      if (device.deviceId === "default" && /bluetooth|airpod|headset|a2dp/i.test(label)) return -1;
+      if (isExternal(label)) return -1;
       let score = 0;
-      if (/speakerphone|loudspeaker|ลำโพงโทร|ลำโพงเครื่อง|ลำโพงในตัว/i.test(label)) score += 6;
-      if (/built-?in|phone speaker|มือถือ/i.test(label)) score += 4;
-      if ((/\bspeaker\b|โทรศัพท์/i.test(label)) && !/bluetooth/i.test(label)) score += 3;
-      if (/earpiece|receiver/i.test(label)) score += 1;
-      if (score === 0 && device.deviceId && device.deviceId !== "default" && device.deviceId !== "communications") score += 2;
+      if (/speakerphone|loudspeaker|built-?in|internal|realtek|conexant|laptop|notebook|ลำโพงเครื่อง|ลำโพงในตัว|โทรศัพท์|มือถือ/i.test(label)) score += 6;
+      if ((/\bspeakers?\b|ลำโพง/i.test(label)) && !isExternal(label)) score += 3;
+      if (/earpiece|receiver/i.test(label)) score += 2;
+      if (score === 0 && device.deviceId && device.deviceId !== "default" && device.deviceId !== "communications") score += 1;
       return score;
     }
 
+    async function chooseLocalSpeaker() {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const best = devices
+        .filter((device) => device.kind === "audiooutput")
+        .map((device) => ({ device, score: scoreOutput(device) }))
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score)[0];
+      if (best) return best.device;
+      if (!navigator.mediaDevices.selectAudioOutput) return null;
+      try {
+        const picked = await navigator.mediaDevices.selectAudioOutput();
+        if (isExternal(picked.label || "")) {
+          say("อันนั้นเป็นลำโพงนอก เลือก Speaker หรือลำโพงของเครื่อง");
+          return null;
+        }
+        return picked;
+      } catch {
+        return null;
+      }
+    }
+
     async function applyOutput() {
-      if (!audioCtx || typeof audioCtx.setSinkId !== "function") return !phoneOnly;
+      try {
+        await ensureContext();
+      } catch {
+        return !phoneOnly;
+      }
+      if (!audioCtx.setSinkId) return !phoneOnly;
       try {
         if (!phoneOnly) {
           await audioCtx.setSinkId("");
           return true;
         }
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        const best = devices
-          .filter((device) => device.kind === "audiooutput")
-          .map((device) => ({ device, score: scoreOutput(device) }))
-          .filter((item) => item.score > 0)
-          .sort((a, b) => b.score - a.score)[0];
-        if (!best) return false;
-        await audioCtx.setSinkId(best.device.deviceId);
+        if (!deviceSinkId) {
+          const chosen = await chooseLocalSpeaker();
+          if (!chosen || !chosen.deviceId) return false;
+          deviceSinkId = chosen.deviceId;
+        }
+        await audioCtx.setSinkId(deviceSinkId);
         return true;
       } catch {
+        deviceSinkId = "";
         return false;
       }
     }
@@ -554,15 +582,16 @@
       paintPhoneOnly();
       if (!hint.classList.contains("warn")) hint.innerHTML = hintHtml();
       ducked = false;
-      if (live) applyLevel(0.05);
-      if (!audioCtx) return;
       const ok = await applyOutput();
+      if (live) applyLevel(0.05);
       if (next && !ok) {
         phoneOnly = false;
+        deviceSinkId = "";
         paintPhoneOnly();
         if (!hint.classList.contains("warn")) hint.innerHTML = hintHtml();
         if (live) applyLevel(0.05);
-        say("เครื่องนี้สลับมาลำโพงโทรศัพท์ไม่ได้ ถอดบลูทูธชั่วคราวเพื่อเช็กในเครื่อง");
+        try { if (audioCtx && audioCtx.setSinkId) await audioCtx.setSinkId(""); } catch { /* ignore */ }
+        say("ยังสลับมาลำโพงเครื่องไม่ได้ เลือก Speaker หรือลำโพงโทรศัพท์ อย่าเลือกบลูทูธ");
       }
     }
 
@@ -676,7 +705,7 @@
           if (!routed) {
             phoneOnly = false;
             paintPhoneOnly();
-            say("เครื่องนี้สลับมาลำโพงโทรศัพท์ไม่ได้ ถอดบลูทูธชั่วคราวเพื่อเช็กในเครื่อง");
+            say("ยังสลับมาลำโพงเครื่องไม่ได้ เลือก Speaker หรือลำโพงโทรศัพท์ อย่าเลือกบลูทูธ");
           }
         } else {
           await applyOutput();
