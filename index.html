@@ -379,7 +379,7 @@
     <header>
       <div>
         <h1 class="brand">ไมค์</h1>
-        <p class="tag">พูดใส่โทรศัพท์ เสียงออกที่บลูทูธ</p>
+        <p class="tag">พูดใส่โทรศัพท์ เสียงออกที่ลำโพง</p>
       </div>
       <div class="tools">
         <div class="pill" id="pill"><i></i><span id="pillText">ปิด</span></div>
@@ -428,7 +428,7 @@
 
     <footer>
       <button class="power" id="power" type="button">เปิด</button>
-      <p class="hint" id="hint">กดเปิดแล้วเสียงไปบลูทูธอย่างเดียว ลำโพงโทรศัพท์ไม่ดัง<br>พูดใกล้โทรศัพท์ เสียงไกลและเสียงลมจะไม่ดัง</p>
+      <p class="hint" id="hint">ปิดลำโพงเครื่องไว้ เสียงตามบลูทูธอย่างเดียว<br>พูดใกล้โทรศัพท์ เสียงไกลและเสียงลมจะไม่ดัง</p>
     </footer>
   </div>
   <p class="toast" id="toast" role="status"></p>
@@ -448,7 +448,7 @@
     const canvas = document.getElementById("meter");
     const ctx2d = canvas.getContext("2d");
     const RING = 603.2;
-    const HINT = "กดเปิดแล้วเสียงไปบลูทูธอย่างเดียว ลำโพงโทรศัพท์ไม่ดัง<br>พูดใกล้โทรศัพท์ เสียงไกลและเสียงลมจะไม่ดัง";
+    const HINT = "ปิดลำโพงเครื่องไว้ เสียงตามบลูทูธอย่างเดียว<br>พูดใกล้โทรศัพท์ เสียงไกลและเสียงลมจะไม่ดัง";
     const PHONE_HINT = "เสียงออกแค่ลำโพงเครื่องนี้ ทั้งโทรศัพท์และคอม<br>ไม่ส่งไปลำโพงนอก ปิดตัวเลือกนี้เมื่อจะส่งออกไป";
     // Below full scale so the feed does not blast like a media player.
     // The mixer still sets the show volume. Phone check is quieter
@@ -477,7 +477,6 @@
     let toastTimer = 0;
     let phoneOnly = false;
     let deviceSinkId = "";
-    let contextForPhone = null;
 
     function isExternal(label) {
       return /bluetooth|airpod|a2dp|headset|earbud|\bbuds\b|หูฟัง|soundbar|\bhdmi\b/i.test(label || "");
@@ -523,7 +522,7 @@
 
     function paintPhoneOnly() {
       phoneOut.setAttribute("aria-pressed", phoneOnly ? "true" : "false");
-      tag.textContent = phoneOnly ? "ออกที่ลำโพงเครื่อง" : "พูดใส่โทรศัพท์ เสียงออกที่บลูทูธ";
+      tag.textContent = phoneOnly ? "ออกที่ลำโพงเครื่อง" : "พูดใส่โทรศัพท์ เสียงออกที่ลำโพง";
     }
 
     function scoreOutput(device) {
@@ -579,17 +578,6 @@
       }
     }
 
-    async function chooseBluetoothSpeaker() {
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const best = devices
-        .filter((device) => device.kind === "audiooutput" && device.deviceId && isExternal(device.label || ""))
-        .sort((a, b) => {
-          const rank = (label) => /bluetooth|a2dp|airpod/i.test(label || "") ? 2 : 1;
-          return rank(b.label) - rank(a.label);
-        })[0];
-      return best || null;
-    }
-
     function setAudioRoute() {
       const session = navigator.audioSession;
       if (!session) return;
@@ -609,13 +597,6 @@
       if (!audioCtx.setSinkId) return !phoneOnly;
       try {
         if (!phoneOnly) {
-          const bluetooth = await chooseBluetoothSpeaker();
-          if (bluetooth && bluetooth.deviceId) {
-            try {
-              await audioCtx.setSinkId(bluetooth.deviceId);
-              return true;
-            } catch { /* stay on the system media route */ }
-          }
           await audioCtx.setSinkId("");
           return true;
         }
@@ -643,9 +624,7 @@
       } catch (err) {
         const retry = err && (err.name === "OverconstrainedError" || err.name === "ConstraintNotSatisfiedError" || err.name === "NotFoundError");
         if (!retry) throw err;
-        const plain = phoneOnly
-          ? { echoCancellation: true, noiseSuppression: true, autoGainControl: false }
-          : { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+        const plain = { echoCancellation: phoneOnly, noiseSuppression: true, autoGainControl: false };
         if (deviceId) plain.deviceId = { ideal: deviceId };
         return navigator.mediaDevices.getUserMedia({ audio: plain, video: false });
       }
@@ -661,12 +640,8 @@
       analyser = null;
       sense = null;
       gateNode = null;
-      await applyOutput();
       buildChain(audioCtx.createMediaStreamSource(stream));
-      if (live) {
-        stateText.textContent = phoneOnly ? "ออกที่ลำโพงเครื่อง" : "พูดใกล้ๆ เสียงไปบลูทูธ";
-        startMeter();
-      }
+      if (live) startMeter();
     }
 
     async function setPhoneOnly(next) {
@@ -675,10 +650,9 @@
       if (!hint.classList.contains("warn")) hint.innerHTML = hintHtml();
       if (!live) return;
       try {
-        await ensureContext();
         const id = next ? await localMicId() : "";
         if (id || !next) await swapStream(id);
-        else await applyOutput();
+        await applyOutput();
         applyLevel(0.05);
       } catch {
         phoneOnly = false;
@@ -698,7 +672,7 @@
       powerBtn.textContent = "ปิด";
       powerBtn.disabled = false;
       pillText.textContent = "เปิด";
-      stateText.textContent = phoneOnly ? "ออกที่ลำโพงเครื่อง" : "พูดใกล้ๆ เสียงไปบลูทูธ";
+      stateText.textContent = "พูดใกล้ๆ โทรศัพท์";
       startMeter();
     }
 
@@ -709,21 +683,12 @@
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw Object.assign(new Error("no mic"), { name: "NotFoundError" });
       }
-      setAudioRoute();
-      if (audioCtx && contextForPhone !== phoneOnly) {
-        const old = audioCtx;
-        audioCtx = null;
-        contextForPhone = null;
-        try { await old.close(); } catch { /* already closed */ }
-      }
       if (!audioCtx) {
-        const hint = phoneOnly ? "interactive" : "playback";
         try {
-          audioCtx = new AudioContext({ latencyHint: hint, sampleRate: 48000 });
+          audioCtx = new AudioContext({ latencyHint: "interactive", sampleRate: 48000 });
         } catch {
-          audioCtx = new AudioContext({ latencyHint: hint });
+          audioCtx = new AudioContext({ latencyHint: "interactive" });
         }
-        contextForPhone = phoneOnly;
       }
       if (audioCtx.state === "suspended") await audioCtx.resume();
       return audioCtx;
@@ -743,9 +708,11 @@
       const supported = navigator.mediaDevices.getSupportedConstraints
         ? navigator.mediaDevices.getSupportedConstraints()
         : {};
-      const audio = phoneOnly
-        ? { echoCancellation: true, noiseSuppression: true, autoGainControl: false }
-        : { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+      const audio = {
+        noiseSuppression: true,
+        autoGainControl: false,
+        echoCancellation: phoneOnly,
+      };
       if (phoneOnly && supported.voiceIsolation) audio.voiceIsolation = true;
       if (phoneOnly && supported.echoCancellationMode) audio.echoCancellationMode = "all";
       if (supported.channelCount) audio.channelCount = { ideal: 1 };
@@ -977,12 +944,6 @@
         menuBtn.setAttribute("aria-expanded", "false");
       }
     });
-
-    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
-      navigator.mediaDevices.addEventListener("devicechange", () => {
-        if (live && !phoneOnly) applyOutput().catch(() => {});
-      });
-    }
 
     micBtn.addEventListener("click", toggleMic);
     powerBtn.addEventListener("click", toggleMic);
